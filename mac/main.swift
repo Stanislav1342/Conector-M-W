@@ -140,6 +140,8 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     var reconnect: ConnectionWindow.Credentials?
     var retryAt: Date?
     var retryDelay: TimeInterval = 0.8
+    var reconnectAttempts = 0
+    private static let maxReconnectAttempts = 5
     var reconnectPaused = false
     let discovery = Discovery()
     var tap: CFMachPort?
@@ -170,6 +172,8 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     let controlSettings = ControlSettings()
     let cue = HandoffCue()
     let fileDropBar = FileDropBar()
+    let clipboardHistory = ClipboardHistory()
+    lazy var clipboardHistoryPanel = ClipboardHistoryController(history: clipboardHistory)
     var fileTransfer: FileTransfer?
     var receiverSupportsShortcuts = false
     var receiverSupportsFiles = false
@@ -181,6 +185,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     var swipeDetector = ThreeFingerSwipeDetector()
     var pinchDetector = PinchZoomDetector()
     var suppressedShortcutKeys: Set<Int64> = []
+    var suppressedLocalKeys: Set<Int64> = []
     var unicodeSuppressedKeyUps: Set<Int64> = []
     var lastGestureTapCheck = Date.distantPast
     private static let nonCharacterKeys: Set<Int64> = [
@@ -244,9 +249,11 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         receiveFileItem.isHidden = true
         showLastReceivedItem = menuItem("Показать последний файл в Finder", action: #selector(revealLastReceivedFiles))
         showLastReceivedItem.isHidden = true
+        let historyItem = menuItem("История буфера (⌃V)", action: #selector(toggleClipboardHistory))
         lockItem = menuItem("Заблокировать Windows", action: #selector(lockWindows))
         disconnectItem = menuItem("Отключить Windows", action: #selector(disconnect))
         menu.addItem(pauseItem)
+        menu.addItem(historyItem)
         menu.addItem(sendFileItem)
         menu.addItem(receiveFileItem)
         menu.addItem(showLastReceivedItem)
@@ -259,6 +266,10 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         item.menu = menu
         NSApp.servicesProvider = self
         QuickActionInstaller.installIfNeeded()
+
+        clipboardHistoryPanel.onSelect = { [weak self] entry in
+            self?.pasteHistoryEntryOnMac(entry)
+        }
 
         timer = Timer(timeInterval: 0.006, repeats: true) { [weak self] _ in self?.tick() }
         if let timer {
@@ -276,6 +287,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                let peer = peers.first(where: { $0.fingerprint == reconnect.fingerprint }) {
                 let updated = reconnect.atHost(peer.host)
                 self.reconnect = updated
+                self.reconnectAttempts = 0
                 if self.connection == nil {
                     self.window.updateAddress(peer.host)
                     self.retryAt = Date()
@@ -325,6 +337,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             refreshPermissions()
         }
         if connection == nil, releasing == nil, reconnect != nil, controlSettings.autoConnect {
+            reconnectAttempts = 0
             retryDelay = 0.8
             retryAt = Date().addingTimeInterval(0.8)
         }
@@ -350,6 +363,48 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         guard desired != lastSentAwake else { return }
         lastSentAwake = desired
         channel.sendAwake(desired)
+    }
+
+    @objc func toggleClipboardHistory() {
+        if remote {
+            leave(reason: "clipboard history")
+        }
+        clipboardHistoryPanel.toggle()
+    }
+
+    func pasteHistoryEntryOnMac(_ entry: ClipboardHistoryEntry) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        switch entry.kind {
+        case .text(let text):
+            pb.setString(text, forType: .string)
+            lastSyncedClipboardHash = clipboardHash(kind: "text", payload: Data(text.utf8))
+            lastClipboardChangeCount = pb.changeCount
+            if linked, controlSettings.clipboardSync, let channel, channel.ready {
+                channel.sendClipboard(text)
+            }
+        case .image(let pngData, let image):
+            pb.setData(pngData, forType: .png)
+            if let tiff = image.tiffRepresentation {
+                pb.setData(tiff, forType: .tiff)
+            }
+            lastSyncedClipboardHash = clipboardHash(kind: "image", payload: pngData)
+            lastClipboardChangeCount = pb.changeCount
+            if linked, controlSettings.clipboardSync, let channel, channel.ready {
+                channel.sendClipboardImage(pngData)
+            }
+        }
+        NSApp.hide(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            let src = CGEventSource(stateID: .hidSystemState)
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+               let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false) {
+                down.flags = .maskCommand
+                up.flags = .maskCommand
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+            }
+        }
     }
 
     @objc func lockWindows() {
@@ -501,6 +556,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         reconnect = nil
         retryAt = nil
         retryDelay = 3
+        reconnectAttempts = 0
         reconnectPaused = false
     }
 
@@ -624,6 +680,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         lastSyncedClipboardHash = nil
         lastSentAwake = nil
         retryDelay = 0.8
+        reconnectAttempts = 0
         if latencyActivity == nil {
             latencyActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiated, .latencyCritical],
@@ -670,19 +727,26 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                 return
             }
         case .failure(.timedOut), .failure(.cannotConnectToHost), .failure(.notConnectedToInternet),
-             .failure(.networkConnectionLost), .failure(.cannotFindHost), .http(409):
+             .failure(.networkConnectionLost), .failure(.cannotFindHost), .http(409), .http(503):
             if let saved = reconnect, controlSettings.autoConnect {
                 reconnectPaused = wasPaused
                 if let peer = discovery.computers.first(where: { $0.fingerprint == saved.fingerprint }),
                    peer.host != failedHost {
                     reconnect = saved.atHost(peer.host)
                     window.updateAddress(peer.host)
+                    reconnectAttempts = 0
                     retryAt = Date().addingTimeInterval(0.3)
                     return
                 }
-                retryAt = Date().addingTimeInterval(retryDelay)
-                retryDelay = min(retryDelay * 2, 15)
-                display(.error(connectionMessage(result) + " Conector-M-W попробует подключиться снова."))
+                reconnectAttempts += 1
+                if reconnectAttempts <= Self.maxReconnectAttempts {
+                    retryAt = Date().addingTimeInterval(retryDelay)
+                    retryDelay = min(retryDelay * 2, 15)
+                    display(.error(connectionMessage(result) + " Попытка переподключения \(reconnectAttempts) из \(Self.maxReconnectAttempts)…"))
+                } else {
+                    retryAt = nil
+                    display(.error("ПК не отвечает. Автоподключение приостановлено — нажмите «Подключиться», когда ПК будет рядом."))
+                }
                 return
             }
         default: break
@@ -712,7 +776,9 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             if let files = message.files, !files.isEmpty { handleRemoteFileOffer(files) }
         case "fileDrop":
             if let files = message.files, !files.isEmpty { handleRemoteFileDrop(files) }
-        case "inputUnavailable": connectionFailed(.http(503))
+        case "inputUnavailable":
+            if remote { leave(reason: "Windows locked") }
+            fileDropBar.showStatus("Windows заблокирован — разблокируйте ПК", on: builtInScreen(), duration: 3.0)
         case "invalid": connectionFailed(.failure(.cannotParseResponse))
         default: break
         }
@@ -1278,7 +1344,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             lastGestureTapCheck = now
             ensureGestureTapActive()
         }
-        if linked, !remote, now.timeIntervalSince(lastClipboardCheck) >= 0.25 {
+        if !remote, now.timeIntervalSince(lastClipboardCheck) >= 0.25 {
             lastClipboardCheck = now
             syncLocalClipboardIfNeeded()
         }
@@ -1286,13 +1352,13 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     }
 
     func syncLocalClipboardIfNeeded() {
-        guard linked, controlSettings.clipboardSync, let channel, channel.ready else { return }
         let pb = NSPasteboard.general
         let count = pb.changeCount
         guard count != lastClipboardChangeCount else { return }
         lastClipboardChangeCount = count
+        let canSyncRemote = linked && controlSettings.clipboardSync && (channel?.ready == true)
 
-        if receiverSupportsFiles && controlSettings.clipboardFileSync,
+        if canSyncRemote && receiverSupportsFiles && controlSettings.clipboardFileSync,
            let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
             let fileURLs = urls.compactMap { ($0 as NSURL).filePathURL ?? ($0.isFileURL ? $0 : nil) }
@@ -1318,7 +1384,10 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             let digest = clipboardHash(kind: "text", payload: Data(normalized.utf8))
             guard digest != lastSyncedClipboardHash else { return }
             lastSyncedClipboardHash = digest
-            channel.sendClipboard(normalized)
+            clipboardHistory.recordText(normalized, source: "Mac")
+            if canSyncRemote, let channel {
+                channel.sendClipboard(normalized)
+            }
             return
         }
 
@@ -1328,7 +1397,8 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             lastSyncedClipboardHash = nil
             return
         }
-        clipboardQueue.async { [weak self, weak channel] in
+        let activeChannel = canSyncRemote ? channel : nil
+        clipboardQueue.async { [weak self, weak activeChannel] in
             guard let self else { return }
             let pngData: Data?
             if let rawPNG {
@@ -1344,10 +1414,12 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             }
             let digest = self.clipboardHash(kind: "image", payload: pngData)
             DispatchQueue.main.async {
-                guard let channel, channel.ready, self.channel === channel,
-                      digest != self.lastSyncedClipboardHash else { return }
+                guard digest != self.lastSyncedClipboardHash else { return }
                 self.lastSyncedClipboardHash = digest
-                channel.sendClipboardImage(pngData)
+                self.clipboardHistory.recordImage(pngData, source: "Mac")
+                if let activeChannel, activeChannel.ready, self.channel === activeChannel {
+                    activeChannel.sendClipboardImage(pngData)
+                }
             }
         }
     }
@@ -1357,6 +1429,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         let normalized = normalizeClipboardText(text)
         guard !normalized.isEmpty, normalized.utf8.count <= maxClipboardBytes else { return }
         lastSyncedClipboardHash = clipboardHash(kind: "text", payload: Data(normalized.utf8))
+        clipboardHistory.recordText(normalized, source: "Windows")
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(normalized, forType: .string)
@@ -1369,6 +1442,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
               !pngData.isEmpty, pngData.count <= maxClipboardImageBytes,
               let image = NSImage(data: pngData) else { return }
         lastSyncedClipboardHash = clipboardHash(kind: "image", payload: pngData)
+        clipboardHistory.recordImage(pngData, source: "Windows")
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(pngData, forType: .png)
@@ -1787,6 +1861,24 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         let button = UInt16(clamping: event.getIntegerValueField(.mouseEventButtonNumber))
         if !remote {
             if Self.gestureEventTypes.contains(type.rawValue) { return original }
+            if macLocked && (type == .mouseMoved || type == .keyDown || type == .leftMouseDown) {
+                macLocked = false
+                syncAwakeIfNeeded()
+            }
+            if type == .keyUp, suppressedLocalKeys.remove(key) != nil {
+                localKeys.remove(key)
+                return nil
+            }
+            if type == .keyDown, key == 9, controlSettings.clipboardHistoryShortcut,
+               event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+               event.flags.contains(.maskControl),
+               event.flags.intersection([.maskCommand, .maskShift, .maskAlternate]).isEmpty {
+                suppressedLocalKeys.insert(9)
+                DispatchQueue.main.async { [weak self] in
+                    self?.clipboardHistoryPanel.toggle()
+                }
+                return nil
+            }
             switch type {
             case .leftMouseDown, .rightMouseDown, .otherMouseDown:
                 localButtons.insert(button)
@@ -1875,6 +1967,21 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         }
         if type == .keyUp, unicodeSuppressedKeyUps.remove(key) != nil {
             captureKeyEvents += 1
+            return nil
+        }
+        if type == .keyDown, key == 9, controlSettings.clipboardHistoryShortcut,
+           event.flags.contains(.maskControl),
+           event.flags.intersection([.maskCommand, .maskShift, .maskAlternate]).isEmpty {
+            captureKeyEvents += 1
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                suppressedShortcutKeys.insert(9)
+                let releases = keyboard.releaseAllModifiers()
+                if !releases.isEmpty { pending.append(contentsOf: releases) }
+                if receiverSupportsShortcuts {
+                    flushIfIdle()
+                    channel?.sendShortcut("clipboardHistory", capture: captureID)
+                }
+            }
             return nil
         }
         if type == .keyDown, key == 49, controlSettings.commandSpaceSwitchesLanguage,

@@ -373,15 +373,16 @@ func TestStreamAwakeFramePulsesKeepAwake(t *testing.T) {
 
 func TestShortcutCombos(t *testing.T) {
 	expectedCounts := map[string]int{
-		"desktopNext":    3,
-		"desktopPrev":    3,
-		"taskView":       2,
-		"showDesktop":    2,
-		"switchAppNext":  2,
-		"switchAppPrev":  3,
-		"browserForward": 2,
-		"browserBack":    2,
-		"snip":           1,
+		"desktopNext":      3,
+		"desktopPrev":      3,
+		"taskView":         2,
+		"showDesktop":      2,
+		"switchAppNext":    2,
+		"switchAppPrev":    3,
+		"browserForward":   2,
+		"browserBack":      2,
+		"snip":             1,
+		"clipboardHistory": 2,
 	}
 	for action, wantLen := range expectedCounts {
 		if !validShortcutAction(action) {

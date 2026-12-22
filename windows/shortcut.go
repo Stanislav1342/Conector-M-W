@@ -47,6 +47,10 @@ var shortcutCombos = map[string][]shortcutKey{
 	"snip": {
 		{vk: 0x2C, scan: 0x37, extended: true}, // Print Screen (VK_SNAPSHOT)
 	},
+	"clipboardHistory": {
+		{vk: 0x5B, scan: 0x5B, extended: true}, // LWin
+		{vk: 0x56, scan: 0x2F},                 // V
+	},
 }
 
 func shortcutCombo(action string) ([]shortcutKey, bool) {

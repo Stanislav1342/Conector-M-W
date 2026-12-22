@@ -46,6 +46,10 @@ struct ControlSettings {
         get { defaults.object(forKey: "clipboardSync") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "clipboardSync") }
     }
+    var clipboardHistoryShortcut: Bool {
+        get { defaults.object(forKey: "clipboardHistoryShortcut") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "clipboardHistoryShortcut") }
+    }
     var speed: Double {
         get { defaults.object(forKey: "cursorSpeed") as? Double ?? Self.defaultCursorSpeed }
         set { defaults.set(newValue, forKey: "cursorSpeed") }

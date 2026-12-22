@@ -508,6 +508,7 @@ private struct SettingsView: View {
             }
             Section("Буфер обмена") {
                 Toggle("Общий буфер обмена (текст и скриншоты)", isOn: $model.settings.clipboardSync)
+                Toggle("История буфера по Control + V (на Mac и Win + V на Windows)", isOn: $model.settings.clipboardHistoryShortcut)
             }
             Section {
                 Toggle("Быстрая передача файлов (Finder → «Отправить на Windows» и сброс с Windows)", isOn: $model.settings.fileTransferEnabled)

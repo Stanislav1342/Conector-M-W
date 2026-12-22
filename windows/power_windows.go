@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"syscall"
+	"unsafe"
 )
 
 const (
@@ -25,7 +26,14 @@ func lockWindows() error {
 	return nil
 }
 
-// pulseKeepAwake resets Windows idle display/system timers without thread-affine ES_CONTINUOUS.
+// pulseKeepAwake resets both Windows display/system timers and the corporate GPO
+// inactivity lock timer (GetLastInputInfo) via a harmless F15 key-up pulse.
 func pulseKeepAwake() {
 	setThreadExecutionState.Call(esSystemRequired | esDisplayRequired)
+	var entry input
+	entry.kind = 1
+	k := (*keyboardInput)(unsafe.Pointer(&entry.mouse))
+	k.virtualKey = 0x7E // VK_F15
+	k.flags = 2         // KEYEVENTF_KEYUP (invisible, no app reacts to key-up only)
+	_ = inject(&entry)
 }

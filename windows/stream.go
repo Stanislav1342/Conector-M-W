@@ -305,8 +305,13 @@ func inputStreamWithBridge(ctx context.Context, r *receiver, control *sync.Mutex
 			returned, err := r.apply(frame.Events)
 			if err != nil {
 				log.Printf("stream input: %v", err)
-				_ = write(streamMessage{Type: "inputUnavailable", Capture: capture})
-				return
+				r.releaseAll()
+				if write(streamMessage{Type: "inputUnavailable", Capture: capture}) != nil {
+					return
+				}
+				capture = 0
+				activeCapture.Store(0)
+				continue
 			}
 			if returned || first == "release" {
 				enqueuePushClipboard()
