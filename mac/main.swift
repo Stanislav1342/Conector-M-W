@@ -1980,6 +1980,15 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                 if receiverSupportsShortcuts {
                     flushIfIdle()
                     channel?.sendShortcut("clipboardHistory", capture: captureID)
+                    log.record("shortcut clipboardHistory")
+                } else {
+                    pending.append(contentsOf: [
+                        Input(kind: "key", code: 0x15b, down: true),
+                        Input(kind: "key", code: 0x2f, down: true),
+                        Input(kind: "key", code: 0x2f, down: false),
+                        Input(kind: "key", code: 0x15b, down: false),
+                    ])
+                    flushIfIdle()
                 }
             }
             return nil

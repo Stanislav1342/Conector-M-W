@@ -268,7 +268,7 @@ func inputStreamWithBridge(ctx context.Context, r *receiver, control *sync.Mutex
 					r.mu.Lock()
 					if !r.stopped {
 						r.last = time.Now()
-						if frame.Action == "snip" {
+						if frame.Action == "snip" || frame.Action == "clipboardHistory" {
 							r.release()
 						}
 						if err := sendShortcut(frame.Action); err != nil {
