@@ -3,7 +3,10 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
+	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -91,14 +94,59 @@ func pointAtBottom(x, y int32) bool {
 	return ok
 }
 
+var bottomCache struct {
+	mu       sync.Mutex
+	rect     winRect
+	hasBelow bool
+	validAt  time.Time
+}
+
 func atBottom() bool {
-	defer cursorDPI()()
 	var point [2]int32
+	// Fast path: check cached monitor bounds before calling DPI/Monitor APIs.
+	bottomCache.mu.Lock()
+	cachedRect := bottomCache.rect
+	cachedBelow := bottomCache.hasBelow
+	cacheFresh := time.Since(bottomCache.validAt) < 2*time.Second
+	bottomCache.mu.Unlock()
+
+	defer cursorDPI()()
 	ok, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&point)))
 	if ok == 0 {
 		return false
 	}
-	return pointAtBottom(point[0], point[1])
+	if cacheFresh &&
+		point[0] >= cachedRect.left && point[0] < cachedRect.right &&
+		point[1] >= cachedRect.top && point[1] < cachedRect.bottom {
+		if point[1] < cachedRect.bottom-2 {
+			return false
+		}
+		if !cachedBelow {
+			return point[1] >= cachedRect.bottom-1
+		}
+	}
+	const (
+		monitorDefaultToNull    = 0
+		monitorDefaultToNearest = 2
+	)
+	probe := winRect{left: point[0], top: point[1], right: point[0] + 1, bottom: point[1] + 1}
+	mon, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&probe)), monitorDefaultToNearest)
+	if mon == 0 {
+		return false
+	}
+	var mi monitorInfo
+	mi.size = uint32(unsafe.Sizeof(mi))
+	if ok2, _, _ := getMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok2 == 0 {
+		return false
+	}
+	below := winRect{left: point[0], top: mi.monitor.bottom, right: point[0] + 1, bottom: mi.monitor.bottom + 1}
+	nextMon, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&below)), monitorDefaultToNull)
+	bottomCache.mu.Lock()
+	bottomCache.rect = mi.monitor
+	bottomCache.hasBelow = nextMon != 0
+	bottomCache.validAt = time.Now()
+	bottomCache.mu.Unlock()
+	return nextMon == 0 && point[1] >= mi.monitor.bottom-1
 }
 
 // The union is sized and aligned by MOUSEINPUT on 64-bit Windows.
@@ -139,6 +187,14 @@ func injectBatch(inputs []input) error {
 }
 
 func sendShortcut(action string) error {
+	if action == "switchLayout" {
+		hwnd, _, _ := getForegroundWindow.Call()
+		if hwnd != 0 {
+			// WM_INPUTLANGCHANGEREQUEST (0x0050), HKL_NEXT (1) switches layout without Alt/Win keys.
+			postMessageW.Call(hwnd, 0x0050, 0, 1)
+		}
+		return nil
+	}
 	if action == "zoomIn" || action == "zoomOut" {
 		wheel := int32(120)
 		if action == "zoomOut" {
@@ -245,6 +301,25 @@ func (e event) send() error {
 		if !e.Down {
 			k.flags |= 2
 		}
+	case "text":
+		units := utf16.Encode([]rune(e.Text))
+		if len(units) == 0 {
+			return nil
+		}
+		inputs := make([]input, 0, len(units)*2)
+		for _, u := range units {
+			var down, up input
+			down.kind = 1
+			kd := (*keyboardInput)(unsafe.Pointer(&down.mouse))
+			kd.scanCode = u
+			kd.flags = 0x0004 // KEYEVENTF_UNICODE
+			up.kind = 1
+			ku := (*keyboardInput)(unsafe.Pointer(&up.mouse))
+			ku.scanCode = u
+			ku.flags = 0x0004 | 0x0002 // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+			inputs = append(inputs, down, up)
+		}
+		return injectBatch(inputs)
 	}
 	return inject(&i)
 }

@@ -49,8 +49,6 @@ enum QuickActionInstaller {
         \t<key>NSServices</key>
         \t<array>
         \t\t<dict>
-        \t\t\t<key>NSIconName</key>
-        \t\t\t<string>NSShareTemplate</string>
         \t\t\t<key>NSMenuItem</key>
         \t\t\t<dict>
         \t\t\t\t<key>default</key>
@@ -58,11 +56,6 @@ enum QuickActionInstaller {
         \t\t\t</dict>
         \t\t\t<key>NSMessage</key>
         \t\t\t<string>runWorkflowAsService</string>
-        \t\t\t<key>NSRequiredContext</key>
-        \t\t\t<dict>
-        \t\t\t\t<key>NSApplicationIdentifier</key>
-        \t\t\t\t<string>com.apple.finder</string>
-        \t\t\t</dict>
         \t\t\t<key>NSSendFileTypes</key>
         \t\t\t<array>
         \t\t\t\t<string>public.item</string>
@@ -181,28 +174,6 @@ enum QuickActionInstaller {
         \t<dict/>
         \t<key>workflowMetaData</key>
         \t<dict>
-        \t\t<key>applicationBundleID</key>
-        \t\t<string>com.apple.finder</string>
-        \t\t<key>applicationBundleIDsByPath</key>
-        \t\t<dict>
-        \t\t\t<key>/System/Library/CoreServices/Finder.app</key>
-        \t\t\t<string>com.apple.finder</string>
-        \t\t</dict>
-        \t\t<key>applicationPath</key>
-        \t\t<string>/System/Library/CoreServices/Finder.app</string>
-        \t\t<key>applicationPathsByApplication</key>
-        \t\t<dict>
-        \t\t\t<key>com.apple.finder</key>
-        \t\t\t<string>/System/Library/CoreServices/Finder.app</string>
-        \t\t</dict>
-        \t\t<key>inputTypeIdentifier</key>
-        \t\t<string>com.apple.Automator.fileSystemObject</string>
-        \t\t<key>outputTypeIdentifier</key>
-        \t\t<string>com.apple.Automator.nothing</string>
-        \t\t<key>presentationMode</key>
-        \t\t<integer>15</integer>
-        \t\t<key>processesInput</key>
-        \t\t<false/>
         \t\t<key>serviceApplicationBundleID</key>
         \t\t<string>com.apple.finder</string>
         \t\t<key>serviceApplicationPath</key>
@@ -212,7 +183,7 @@ enum QuickActionInstaller {
         \t\t<key>serviceOutputTypeIdentifier</key>
         \t\t<string>com.apple.Automator.nothing</string>
         \t\t<key>serviceProcessesInput</key>
-        \t\t<false/>
+        \t\t<integer>0</integer>
         \t\t<key>workflowTypeIdentifier</key>
         \t\t<string>com.apple.Automator.servicesMenu</string>
         \t</dict>

@@ -274,6 +274,9 @@ func inputStreamWithBridge(ctx context.Context, r *receiver, control *sync.Mutex
 						if err := sendShortcut(frame.Action); err != nil {
 							log.Printf("stream shortcut %s: %v", frame.Action, err)
 						}
+						if frame.Action == "switchLayout" {
+							time.AfterFunc(60*time.Millisecond, triggerLayoutCheck)
+						}
 					}
 					r.mu.Unlock()
 				}

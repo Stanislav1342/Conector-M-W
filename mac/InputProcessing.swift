@@ -22,11 +22,13 @@ struct PointerMotion {
 
 struct ScrollMotion {
     let smoothness: Double
+    let discreteNotches: Bool
     private var remainderX = 0.0
     private var remainderY = 0.0
 
-    init(smoothness: Double) {
+    init(smoothness: Double, discreteNotches: Bool = false) {
         self.smoothness = smoothness.isFinite ? min(3.0, max(0.2, smoothness)) : 1.0
+        self.discreteNotches = discreteNotches
     }
 
     mutating func scale(x: Double, y: Double, continuous: Bool) -> (x: Int32, y: Int32) {
@@ -35,8 +37,16 @@ struct ScrollMotion {
         let factor = (continuous ? 2.2 : 120.0) * smoothness
         let scaledX = clampedX * factor + remainderX
         let scaledY = clampedY * factor + remainderY
-        let wholeX = scaledX.rounded(.towardZero)
-        let wholeY = scaledY.rounded(.towardZero)
+        let wholeX: Double
+        let wholeY: Double
+        if discreteNotches && continuous {
+            // Classic Win32 apps (e.g. 1C) drop or lag on sub-120 WM_MOUSEWHEEL deltas.
+            wholeX = (scaledX / 120.0).rounded(.towardZero) * 120.0
+            wholeY = (scaledY / 120.0).rounded(.towardZero) * 120.0
+        } else {
+            wholeX = scaledX.rounded(.towardZero)
+            wholeY = scaledY.rounded(.towardZero)
+        }
         remainderX = scaledX - wholeX
         remainderY = scaledY - wholeY
         let outX = Int32(min(10000.0, max(-10000.0, wholeX)))
@@ -195,9 +205,10 @@ struct PinchZoomDetector {
     private var lastTrigger: TimeInterval = -.infinity
     private var lastUpdate: TimeInterval = -.infinity
     private var suppressScrollUntil: TimeInterval = -.infinity
+    private var suppressTypingUntil: TimeInterval = -.infinity
     private(set) var active = false
 
-    init(step: Double = 0.075, activateDelta: Double = 0.045, cooldown: TimeInterval = 0.11, resetWindow: TimeInterval = 0.25) {
+    init(step: Double = 0.13, activateDelta: Double = 0.085, cooldown: TimeInterval = 0.16, resetWindow: TimeInterval = 0.25) {
         self.step = step
         self.activateDelta = activateDelta
         self.cooldown = cooldown
@@ -206,6 +217,11 @@ struct PinchZoomDetector {
 
     func shouldSuppressScroll(now: TimeInterval) -> Bool {
         active || now < suppressScrollUntil
+    }
+
+    mutating func noteTyping(now: TimeInterval) {
+        suppressTypingUntil = now + 0.75
+        reset()
     }
 
     mutating func reset() {
@@ -217,6 +233,10 @@ struct PinchZoomDetector {
     }
 
     mutating func update(touches: [(x: Double, y: Double)], now: TimeInterval) -> String? {
+        if now < suppressTypingUntil {
+            reset()
+            return nil
+        }
         if now - lastUpdate > resetWindow {
             reset()
         }
@@ -227,9 +247,16 @@ struct PinchZoomDetector {
             reset()
             return nil
         }
-        lastUpdate = now
         let p0 = touches[0]
         let p1 = touches[1]
+        // Ignore palm contacts near bottom or side edges of the trackpad.
+        guard p0.y >= 0.13 && p1.y >= 0.13 &&
+              p0.x >= 0.07 && p0.x <= 0.93 &&
+              p1.x >= 0.07 && p1.x <= 0.93 else {
+            reset()
+            return nil
+        }
+        lastUpdate = now
         let dx = p0.x - p1.x
         let dy = p0.y - p1.y
         let dist = (dx * dx + dy * dy).squareRoot()
@@ -247,13 +274,13 @@ struct PinchZoomDetector {
 
         if !active {
             // Parallel 2-finger scrolling shifts both fingers together without changing spread.
-            if midShift >= 0.06 && abs(deltaFromAnchor) < activateDelta * 0.6 {
+            if midShift >= 0.05 && abs(deltaFromAnchor) < activateDelta * 0.65 {
                 anchorDistance = dist
                 anchorMid = mid
                 lastTriggerDistance = dist
                 return nil
             }
-            guard abs(deltaFromAnchor) >= activateDelta, abs(deltaFromAnchor) > midShift * 0.85 else {
+            guard abs(deltaFromAnchor) >= activateDelta, abs(deltaFromAnchor) > midShift * 1.15 else {
                 return nil
             }
             active = true

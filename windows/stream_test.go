@@ -392,8 +392,8 @@ func TestShortcutCombos(t *testing.T) {
 			t.Fatalf("%s combo ok=%v len=%d, want %d", action, ok, len(keys), wantLen)
 		}
 	}
-	if !validShortcutAction("zoomIn") || !validShortcutAction("zoomOut") {
-		t.Fatal("zoomIn and zoomOut should be valid actions")
+	if !validShortcutAction("zoomIn") || !validShortcutAction("zoomOut") || !validShortcutAction("switchLayout") {
+		t.Fatal("zoomIn, zoomOut and switchLayout should be valid actions")
 	}
 	if validShortcutAction("unknown") {
 		t.Fatal("unknown shortcut should be invalid")
@@ -454,8 +454,8 @@ func TestDeviceInfoAdvertisesCapabilities(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}
-	if info["stream"] != "1" || info["shortcut"] != "1" || info["files"] != "1" {
-		t.Fatalf("info = %+v, want stream=1, shortcut=1, files=1", info)
+	if info["stream"] != "1" || info["shortcut"] != "1" || info["files"] != "1" || info["unicode"] != "1" {
+		t.Fatalf("info = %+v, want stream=1, shortcut=1, files=1, unicode=1", info)
 	}
 }
 

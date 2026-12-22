@@ -27,6 +27,7 @@ type event struct {
 	X, Y int32
 	Code uint16
 	Down bool
+	Text string `json:"text,omitempty"`
 }
 
 const (
@@ -164,6 +165,8 @@ func (e event) valid() bool {
 		return e.Code <= 2
 	case "key":
 		return e.Code > 0 && e.Code <= 0x17f && e.Code != 0x100
+	case "text":
+		return len(e.Text) > 0 && len(e.Text) <= 32
 	}
 	return false
 }

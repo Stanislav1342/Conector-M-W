@@ -12,6 +12,7 @@ struct Input: Encodable {
     var y: Int32 = 0
     var code: UInt16 = 0
     var down = false
+    var text: String? = nil
 }
 
 let scanCodes: [Int64: UInt16] = [

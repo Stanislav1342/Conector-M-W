@@ -535,10 +535,12 @@ private struct SettingsView: View {
             }
             Section {
                 Toggle("⌘ Command работает как Ctrl", isOn: $model.settings.commandIsControl)
+                Toggle("Раскладка и символы точно как на MacBook (/?, .,, Shift+цифры)", isOn: $model.settings.macKeyboardLayout)
                 Toggle("Привычные сочетания Mac (текст и скриншот ⌘+Shift+4/5 → Print Screen)", isOn: $model.settings.macShortcuts)
-                Toggle("⌘ + Пробел переключает язык на Windows", isOn: $model.settings.commandSpaceSwitchesLanguage)
-                Toggle("Показывать раскладку клавиатуры Windows (RU / EN)", isOn: $model.settings.showLayoutIndicator)
+                Toggle("⌘ + Пробел переключает язык (без меню Alt)", isOn: $model.settings.commandSpaceSwitchesLanguage)
+                Toggle("Показывать раскладку клавиатуры (RU / EN)", isOn: $model.settings.showLayoutIndicator)
                 Toggle("⌘ + L блокирует Windows", isOn: $model.settings.commandLLocksWindows)
+                Toggle("Совместимая прокрутка для 1С и Windows-программ (шаг 120)", isOn: $model.settings.discreteScrollNotches)
                 HStack {
                     Text("Курсор и прокрутка как на MacBook")
                         .foregroundStyle(.secondary)

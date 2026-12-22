@@ -173,6 +173,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     var fileTransfer: FileTransfer?
     var receiverSupportsShortcuts = false
     var receiverSupportsFiles = false
+    var receiverSupportsUnicode = false
     var backgroundCursorEnabled = false
     var keyboard = RemoteKeyboard(commandIsControl: true)
     var pointer = PointerMotion(speed: 1)
@@ -180,6 +181,13 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     var swipeDetector = ThreeFingerSwipeDetector()
     var pinchDetector = PinchZoomDetector()
     var suppressedShortcutKeys: Set<Int64> = []
+    var unicodeSuppressedKeyUps: Set<Int64> = []
+    var lastGestureTapCheck = Date.distantPast
+    private static let nonCharacterKeys: Set<Int64> = [
+        36, 48, 51, 53, 71, 76, 96, 97, 98, 99, 100, 101, 103,
+        109, 111, 114, 115, 116, 117, 118, 119, 120, 121, 122,
+        123, 124, 125, 126
+    ]
     private static let gestureEventTypes: Set<UInt32> = [18, 19, 20, 29, 30, 31, 32, 33, 34, 37, 38]
     var capturedBounds = CGRect.zero
     var lastWarp = Date.distantPast
@@ -311,6 +319,11 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     func handleMacWake() {
         handleMacUnlocked()
         discovery.restart()
+        if linked && !paused && AXIsProcessTrusted() {
+            removeTap()
+            attemptedTap = false
+            refreshPermissions()
+        }
         if connection == nil, releasing == nil, reconnect != nil, controlSettings.autoConnect {
             retryDelay = 0.8
             retryAt = Date().addingTimeInterval(0.8)
@@ -565,6 +578,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                 }
                 self.receiverSupportsShortcuts = capabilities?["shortcut"] == "1"
                 self.receiverSupportsFiles = capabilities?["files"] == "1"
+                self.receiverSupportsUnicode = capabilities?["unicode"] == "1"
                 self.fileTransfer = self.receiverSupportsFiles
                     ? FileTransfer(url: attempt.url, code: credentials.code, fingerprint: credentials.fingerprint)
                     : nil
@@ -685,7 +699,9 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         case "returned" where remote && message.capture == captureID:
             leave(reason: "Windows edge")
         case "layout" where remote && message.capture == captureID:
-            if controlSettings.showLayoutIndicator, let lang = message.text, !lang.isEmpty {
+            if controlSettings.showLayoutIndicator,
+               !(controlSettings.macKeyboardLayout && receiverSupportsUnicode),
+               let lang = message.text, !lang.isEmpty {
                 fileDropBar.showLayoutBadge(lang, on: builtInScreen())
             }
         case "clipboard":
@@ -1258,6 +1274,10 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             if window.isVisible || linked { refreshPermissions() }
             syncAwakeIfNeeded()
         }
+        if linked, !paused, now.timeIntervalSince(lastGestureTapCheck) >= 2.0 {
+            lastGestureTapCheck = now
+            ensureGestureTapActive()
+        }
         if linked, !remote, now.timeIntervalSince(lastClipboardCheck) >= 0.25 {
             lastClipboardCheck = now
             syncLocalClipboardIfNeeded()
@@ -1388,8 +1408,23 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
 
+        let gestureMode = installGestureTap()
+        log.record("input tap mode=\(gestureMode)")
+        return true
+    }
+
+    @discardableResult
+    func installGestureTap() -> String {
+        if let gestureTap {
+            CGEvent.tapEnable(tap: gestureTap, enable: true)
+            return "session+hid-gestures"
+        }
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        let callback: CGEventTapCallBack = { _, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            return Unmanaged<ConectorApp>.fromOpaque(context).takeUnretainedValue().handle(type, event)
+        }
         let gestureMask = Self.gestureEventTypes.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << UInt64($1)) }
-        var gestureMode = "session-only"
         for (location, mode) in [(CGEventTapLocation.cghidEventTap, "session+hid-gestures"),
                                  (CGEventTapLocation.cgSessionEventTap, "session+session-gestures")] {
             if let gPort = CGEvent.tapCreate(tap: location, place: .headInsertEventTap,
@@ -1400,12 +1435,65 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                 gestureTapSource = gSource
                 CFRunLoopAddSource(CFRunLoopGetMain(), gSource, .commonModes)
                 CGEvent.tapEnable(tap: gPort, enable: true)
-                gestureMode = mode
-                break
+                return mode
             }
         }
-        log.record("input tap mode=\(gestureMode)")
-        return true
+        return "session-only"
+    }
+
+    func ensureGestureTapActive() {
+        guard tap != nil else { return }
+        if let gestureTap {
+            if !CGEvent.tapIsEnabled(tap: gestureTap) {
+                CGEvent.tapEnable(tap: gestureTap, enable: true)
+                log.record("gesture tap re-enabled")
+            }
+        } else {
+            let mode = installGestureTap()
+            if mode != "session-only" {
+                log.record("gesture tap recovered mode=\(mode)")
+            }
+        }
+    }
+
+    private func currentMacLayoutCode() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
+        if let rawID = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) {
+            let id = Unmanaged<CFString>.fromOpaque(rawID).takeUnretainedValue() as String
+            let lower = id.lowercased()
+            if lower.contains("russian") { return "RU" }
+            if lower.contains("abc") || lower.contains("us") || lower.contains("british") || lower.contains("english") { return "EN" }
+            if lower.contains("ukrainian") { return "UA" }
+            if lower.contains("german") { return "DE" }
+            if lower.contains("french") { return "FR" }
+        }
+        if let rawName = TISGetInputSourceProperty(source, kTISPropertyLocalizedName) {
+            let name = Unmanaged<CFString>.fromOpaque(rawName).takeUnretainedValue() as String
+            return String(name.prefix(4)).uppercased()
+        }
+        return nil
+    }
+
+    private func cycleMacInputSource() -> String? {
+        let filter: [CFString: Any] = [
+            kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource as Any,
+            kTISPropertyInputSourceIsSelectCapable: kCFBooleanTrue as Any,
+            kTISPropertyInputSourceIsEnabled: kCFBooleanTrue as Any,
+        ]
+        guard let list = TISCreateInputSourceList(filter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
+              list.count >= 2,
+              let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let rawCurrentID = TISGetInputSourceProperty(current, kTISPropertyInputSourceID) else {
+            return currentMacLayoutCode()
+        }
+        let currentID = Unmanaged<CFString>.fromOpaque(rawCurrentID).takeUnretainedValue() as String
+        let currentIndex = list.firstIndex { src in
+            guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return false }
+            return (Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String) == currentID
+        } ?? 0
+        let next = list[(currentIndex + 1) % list.count]
+        TISSelectInputSource(next)
+        return currentMacLayoutCode()
     }
 
     func removeTap() {
@@ -1432,9 +1520,11 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         sending = false
         receiverSupportsShortcuts = false
         receiverSupportsFiles = false
+        receiverSupportsUnicode = false
         offeredWindowsFiles.removeAll()
         cachedTransferredFiles.removeAll()
         suppressedShortcutKeys.removeAll()
+        unicodeSuppressedKeyUps.removeAll()
         fileDropBar.hide()
         if let act = latencyActivity {
             ProcessInfo.processInfo.endActivity(act)
@@ -1506,6 +1596,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         swipeDetector.reset()
         pinchDetector.reset()
         suppressedShortcutKeys.removeAll()
+        unicodeSuppressedKeyUps.removeAll()
         if handoffConfirmed && controlSettings.animate { cue.show(at: entry, entering: false) }
         handoffConfirmed = false
         pending = [Input(kind: "release")]
@@ -1633,7 +1724,7 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
     }
 
     func flushMotionIfDue() {
-        if !pending.isEmpty && !sending && Date().timeIntervalSince(lastSend) >= 0.006 {
+        if !pending.isEmpty && !sending && Date().timeIntervalSince(lastSend) >= 0.004 {
             flush()
         }
     }
@@ -1728,12 +1819,14 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             handoffConfirmed = false
             capturedBounds = bounds
             pointer = PointerMotion(speed: controlSettings.speed)
-            scrollMotion = ScrollMotion(smoothness: controlSettings.scrollSmoothness)
+            scrollMotion = ScrollMotion(smoothness: controlSettings.scrollSmoothness,
+                                        discreteNotches: controlSettings.discreteScrollNotches)
             swipeDetector.reset()
             pinchDetector.reset()
             suppressedShortcutKeys.removeAll()
+            unicodeSuppressedKeyUps.removeAll()
             keyboard = RemoteKeyboard(commandIsControl: controlSettings.commandIsControl,
-                                      commandSpaceSwitchesLanguage: controlSettings.commandSpaceSwitchesLanguage,
+                                      commandSpaceSwitchesLanguage: controlSettings.commandSpaceSwitchesLanguage && !receiverSupportsShortcuts,
                                       macShortcuts: controlSettings.macShortcuts)
             lastWarp = .distantPast
             lastActivateAttempt = .distantPast
@@ -1755,7 +1848,14 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
             syncLocalClipboardIfNeeded()
             pending.append(Input(kind: "enter", x: entryPosition(x: entry.x, in: bounds)))
             flushIfIdle()
+            if controlSettings.showLayoutIndicator && controlSettings.macKeyboardLayout && receiverSupportsUnicode,
+               let lang = currentMacLayoutCode() {
+                fileDropBar.showLayoutBadge(lang, on: builtInScreen())
+            }
             return nil
+        }
+        if type == .keyDown {
+            pinchDetector.noteTyping(now: Date().timeIntervalSinceReferenceDate)
         }
         if type == .keyDown, key == 53, event.flags.contains([.maskControl, .maskAlternate]) {
             leave(reason: "escape shortcut")
@@ -1771,6 +1871,30 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
         }
         if type == .keyUp, suppressedShortcutKeys.remove(key) != nil {
             captureKeyEvents += 1
+            return nil
+        }
+        if type == .keyUp, unicodeSuppressedKeyUps.remove(key) != nil {
+            captureKeyEvents += 1
+            return nil
+        }
+        if type == .keyDown, key == 49, controlSettings.commandSpaceSwitchesLanguage,
+           event.flags.contains(.maskCommand),
+           event.flags.intersection([.maskShift, .maskControl, .maskAlternate]).isEmpty {
+            captureKeyEvents += 1
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                suppressedShortcutKeys.insert(49)
+                let releases = keyboard.releaseAllModifiers()
+                if !releases.isEmpty { pending.append(contentsOf: releases) }
+                if controlSettings.macKeyboardLayout && receiverSupportsUnicode {
+                    flushIfIdle()
+                    if let lang = cycleMacInputSource(), controlSettings.showLayoutIndicator {
+                        fileDropBar.showLayoutBadge(lang, on: builtInScreen())
+                    }
+                } else if receiverSupportsShortcuts {
+                    flushIfIdle()
+                    channel?.sendShortcut("switchLayout", capture: captureID)
+                }
+            }
             return nil
         }
         if type == .keyDown, (key == 21 || key == 23), controlSettings.macShortcuts,
@@ -1794,6 +1918,26 @@ final class ConectorApp: NSObject, NSApplicationDelegate {
                 }
             }
             return nil
+        }
+        if type == .keyDown, controlSettings.macKeyboardLayout, receiverSupportsUnicode,
+           !Self.nonCharacterKeys.contains(key),
+           event.flags.intersection([.maskCommand, .maskControl]).isEmpty {
+            var length = 0
+            var chars = [UniChar](repeating: 0, count: 8)
+            event.keyboardGetUnicodeString(maxStringLength: chars.count, actualStringLength: &length, unicodeString: &chars)
+            if length > 0 {
+                let text = String(utf16CodeUnits: chars, count: length)
+                let printable = !text.isEmpty && text.unicodeScalars.allSatisfy { s in
+                    s.value >= 0x20 && s.value != 0x7F && !(0xF700...0xF8FF).contains(s.value)
+                }
+                if printable {
+                    captureKeyEvents += 1
+                    unicodeSuppressedKeyUps.insert(key)
+                    pending.append(Input(kind: "text", text: text))
+                    flushIfIdle()
+                    return nil
+                }
+            }
         }
         if pending.count >= 512 {
             leave(reason: "input queue full")

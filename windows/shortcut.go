@@ -55,7 +55,7 @@ func shortcutCombo(action string) ([]shortcutKey, bool) {
 }
 
 func validShortcutAction(action string) bool {
-	if action == "zoomIn" || action == "zoomOut" {
+	if action == "zoomIn" || action == "zoomOut" || action == "switchLayout" {
 		return true
 	}
 	_, ok := shortcutCombos[action]

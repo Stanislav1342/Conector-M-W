@@ -88,6 +88,14 @@ struct ControlSettings {
         get { defaults.object(forKey: "macShortcuts") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "macShortcuts") }
     }
+    var macKeyboardLayout: Bool {
+        get { defaults.object(forKey: "macKeyboardLayout") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "macKeyboardLayout") }
+    }
+    var discreteScrollNotches: Bool {
+        get { defaults.object(forKey: "discreteScrollNotches") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "discreteScrollNotches") }
+    }
     var fileTransferEnabled: Bool {
         get { defaults.object(forKey: "fileTransferEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "fileTransferEnabled") }

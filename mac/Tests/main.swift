@@ -26,7 +26,7 @@ func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String = "
 
 extension Input: Equatable {
     public static func == (a: Input, b: Input) -> Bool {
-        a.kind == b.kind && a.x == b.x && a.y == b.y && a.code == b.code && a.down == b.down
+        a.kind == b.kind && a.x == b.x && a.y == b.y && a.code == b.code && a.down == b.down && a.text == b.text
     }
 }
 
@@ -272,29 +272,43 @@ test("Cmd + Shift + Space, Ctrl + Space, and disabled setting pass through norma
     expectEqual(disabled.events(for: 49, down: true, flagsChanged: false), [key(0x39, true)])
 }
 
-test("pinch zoom detector tracks 2-finger spread, ignores parallel scroll, and suppresses stray scroll") {
+test("pinch zoom detector tracks 2-finger spread, ignores parallel scroll, palm edges, and typing") {
     var pinch = PinchZoomDetector()
     // Parallel 2-finger scroll shifts midpoint without changing spread -> no zoom, no scroll suppression.
     expect(pinch.update(touches: [(0.4, 0.4), (0.6, 0.4)], now: 1.0) == nil)
     expect(pinch.update(touches: [(0.4, 0.55), (0.6, 0.55)], now: 1.03) == nil)
     expect(!pinch.shouldSuppressScroll(now: 1.04))
 
+    // Palm resting near bottom edge (y < 0.13) is ignored.
+    expect(pinch.update(touches: [(0.4, 0.05), (0.6, 0.5)], now: 1.2) == nil)
+    expect(pinch.update(touches: [(0.2, 0.05), (0.8, 0.5)], now: 1.23) == nil)
+
     // Spreading 2 fingers apart triggers zoomIn and suppresses scroll during pinch.
     expect(pinch.update(touches: [(0.45, 0.5), (0.55, 0.5)], now: 1.5) == nil) // gap > 0.25s resets anchor
-    expectEqual(pinch.update(touches: [(0.40, 0.5), (0.60, 0.5)], now: 1.53), "zoomIn")
+    expectEqual(pinch.update(touches: [(0.35, 0.5), (0.65, 0.5)], now: 1.53), "zoomIn")
     expect(pinch.shouldSuppressScroll(now: 1.54))
 
     // Cooldown prevents flooding while pinching rapidly.
-    expect(pinch.update(touches: [(0.30, 0.5), (0.70, 0.5)], now: 1.58) == nil)
+    expect(pinch.update(touches: [(0.20, 0.5), (0.80, 0.5)], now: 1.60) == nil)
 
     // Pinching 2 fingers together triggers zoomOut after cooldown.
-    expectEqual(pinch.update(touches: [(0.44, 0.5), (0.56, 0.5)], now: 1.70), "zoomOut")
+    expectEqual(pinch.update(touches: [(0.44, 0.5), (0.56, 0.5)], now: 1.75), "zoomOut")
+
+    // Typing suppresses accidental pinch for 0.75s.
+    pinch.noteTyping(now: 1.80)
+    expect(pinch.update(touches: [(0.45, 0.5), (0.55, 0.5)], now: 1.90) == nil)
+    expect(pinch.update(touches: [(0.30, 0.5), (0.70, 0.5)], now: 1.95) == nil)
 
     // Lifting fingers resets active state and releases scroll suppression after grace period.
-    expect(pinch.update(touches: [], now: 1.75) == nil)
+    expect(pinch.update(touches: [], now: 2.0) == nil)
     expect(!pinch.active)
-    expect(pinch.shouldSuppressScroll(now: 1.80))
-    expect(!pinch.shouldSuppressScroll(now: 1.95))
+    expect(!pinch.shouldSuppressScroll(now: 2.2))
+
+    // Discrete 1C scroll mode accumulates sub-120 deltas into exact 120-unit notches.
+    var discrete = ScrollMotion(smoothness: 1.0, discreteNotches: true)
+    expectEqual(discrete.scale(x: 0, y: 20, continuous: true).y, 0)   // 44 < 120
+    expectEqual(discrete.scale(x: 0, y: 20, continuous: true).y, 0)   // 88 < 120
+    expectEqual(discrete.scale(x: 0, y: 20, continuous: true).y, 120) // 132 -> 120, rem 12
 }
 
 test("Cmd + arrows and Shift + Cmd + arrows map to Home/End and restore Ctrl on Cmd+C") {
